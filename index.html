@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#2f7d3f">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'">
+<title>Unser Hof</title>
+<style>
+  :root { color-scheme: light dark; --card: #f1f3ee; --soft: #6b7268; --green: #2f7d3f; }
+  @media (prefers-color-scheme: dark) { :root { --card: #20251f; --soft: #9aa397; --green: #6fcf7f; } }
+  body { margin: 0 auto; max-width: 620px; padding: 16px; font: 16px/1.4 system-ui, sans-serif; }
+  h1 { margin: 4px 0; font-size: 26px; color: var(--green); }
+  h2 { margin: 22px 0 8px; font-size: 17px; }
+  .soft { color: var(--soft); font-size: 14px; }
+  .card { background: var(--card); border-radius: 12px; padding: 10px 14px; margin: 8px 0; }
+  .card div + div { margin-top: 2px; }
+  input[type=password], button { width: 100%; box-sizing: border-box; padding: 14px; margin: 6px 0; font-size: 16px; border-radius: 10px; border: 1px solid #8886; }
+  button { background: #2f7d3f; color: #fff; border: 0; }
+  .plain { background: none; color: var(--soft); }
+</style>
+</head>
+<body>
+<form id="lock">
+  <h1>Unser Hof</h1>
+  <p class="soft">Gib das Passwort ein, das du bekommen hast.</p>
+  <input id="password" type="password" autocomplete="current-password" aria-label="Passwort" required>
+  <label><input id="remember" type="checkbox"> Auf diesem Gerät merken</label>
+  <button>Ansehen</button>
+  <p id="problem" role="alert"></p>
+</form>
+<main id="view" hidden></main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+let password = localStorage.getItem("hof-password") || "";
+
+async function load() {
+  const response = await fetch("data.json?t=" + Date.now(), { cache: "no-store" });
+  if (!response.ok) throw new Error("Noch keine Daten vorhanden.");
+  const sealed = await response.json();
+  const material = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]);
+  const key = await crypto.subtle.deriveKey(
+    { name: "PBKDF2", hash: "SHA-256", salt: bytes(sealed.salt), iterations: sealed.iterations },
+    material, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+  let plain;
+  try {
+    plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes(sealed.iv) }, key, bytes(sealed.data));
+  } catch { throw new Error("Das Passwort stimmt nicht."); }
+  render(JSON.parse(new TextDecoder().decode(plain)));
+}
+
+// Nur textContent: Spieler- und Servernamen werden nie als HTML gelesen.
+function add(parent, tag, text, className) {
+  const element = document.createElement(tag);
+  if (text !== undefined) element.textContent = text;
+  if (className) element.className = className;
+  parent.append(element);
+  return element;
+}
+
+function card(parent, title, detail) {
+  const box = add(parent, "div", undefined, "card");
+  add(box, "div", title);
+  if (detail) add(box, "div", detail, "soft");
+}
+
+function render(data) {
+  const view = $("view");
+  view.replaceChildren();
+  add(view, "h1", data.server);
+  add(view, "div", data.map + " · Stand " + data.updated, "soft");
+  add(view, "h2", "Gerade online (" + data.players.length + ")");
+  card(view, data.players.join(", ") || "Niemand");
+  for (const farm of data.farms) {
+    add(view, "h2", farm.name);
+    card(view, "Kontostand " + farm.balance, "Kredit " + farm.loan);
+  }
+  for (const block of data.blocks) {
+    add(view, "h2", block.title);
+    for (const line of block.lines) card(view, line.title, line.detail);
+  }
+  const out = add(view, "button", "Abmelden", "plain");
+  out.onclick = () => { localStorage.removeItem("hof-password"); location.reload(); };
+  $("lock").hidden = true;
+  view.hidden = false;
+}
+
+async function open() {
+  $("problem").textContent = "Wird geladen …";
+  try {
+    await load();
+    if ($("remember").checked) localStorage.setItem("hof-password", password);
+    $("problem").textContent = "";
+  } catch (error) {
+    $("problem").textContent = error.message;
+  }
+}
+
+$("lock").onsubmit = event => { event.preventDefault(); password = $("password").value; open(); };
+if (password) { $("remember").checked = true; open(); }
+setInterval(() => { if (!$("view").hidden) load().catch(() => {}); }, 300000);
+</script>
+</body>
+</html>
